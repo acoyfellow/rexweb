@@ -202,7 +202,9 @@ enum Rex {
   }
 }
 
-final class OverlayWindow: NSWindow {
+/// A panel that takes the keyboard without making RexWeb the active app, so
+/// the Rex window around it keeps its focused look.
+final class OverlayWindow: NSPanel {
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { true }
 }
@@ -243,9 +245,11 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
     conf.allowsAirPlayForMediaPlayback = true
     web = WKWebView(frame: .zero, configuration: conf)
     window = OverlayWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
-                           styleMask: [.borderless], backing: .buffered, defer: false)
+                           styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     super.init()
 
+    window.hidesOnDeactivate = false
+    window.becomesKeyOnlyIfNeeded = false
     window.isReleasedWhenClosed = false
     window.hasShadow = false
     window.backgroundColor = .clear
@@ -1179,7 +1183,18 @@ final class App: NSObject, NSApplicationDelegate {
   func focus(_ p: Panel) {
     p.lastActive = Date()
     guard p.visible else { p.pendingFocus = true; return }
-    NSApp.activate(ignoringOtherApps: true)
+    // The panel doesn't activate RexWeb, so bring Rex forward first if it's
+    // behind, then take the keyboard once Rex has made its own window key.
+    if NSWorkspace.shared.frontmostApplication?.bundleIdentifier?.hasPrefix("com.superlogical.rex") != true {
+      activateRex()
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.takeKeyboard(p) }
+    } else {
+      takeKeyboard(p)
+    }
+  }
+
+  func takeKeyboard(_ p: Panel) {
+    guard panels[p.id] === p else { return }
     p.window.makeKey()
     p.window.makeFirstResponder(p.web)
     if p.focusURLWhenShown { p.focusURLWhenShown = false; p.focusURL() }
