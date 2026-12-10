@@ -207,6 +207,21 @@ final class OverlayWindow: NSWindow {
   override var canBecomeMain: Bool { true }
 }
 
+final class RootView: NSView {
+  override var wantsUpdateLayer: Bool { true }
+  override func updateLayer() {
+    layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+  }
+}
+
+final class FieldBox: NSBox {
+  weak var field: NSTextField?
+  override func mouseDown(with event: NSEvent) {
+    guard let field else { return }
+    window?.makeFirstResponder(field)
+  }
+}
+
 final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDelegate {
   let id: String
   let session: String
@@ -214,6 +229,7 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
   let web: WKWebView
   let bar = NSView()
   let urlField = NSTextField()
+  let urlBox = FieldBox()
   let backButton = NSButton()
   let forwardButton = NSButton()
   let reloadButton = NSButton()
@@ -230,7 +246,7 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
   var pendingFocus = false
   var focusURLWhenShown = false
 
-  static let barHeight: CGFloat = 30
+  static let barHeight: CGFloat = 38
   static let store = WKWebsiteDataStore(forIdentifier: UUID(uuidString: "6F1C0D2A-9C3B-4E55-9B7A-5E3B0AEB0001")!)
 
   init(id: String, session: String) {
@@ -252,12 +268,11 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
     window.isOpaque = false
     window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
-    let root = NSView()
+    let root = RootView()
     root.wantsLayer = true
     root.layer?.cornerRadius = 10
     root.layer?.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
     root.layer?.masksToBounds = true
-    root.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
     window.contentView = root
 
     web.navigationDelegate = self
@@ -271,21 +286,31 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
                                (reloadButton, "arrow.clockwise", "Reload", #selector(reload))] {
       b.image = NSImage(systemSymbolName: sym, accessibilityDescription: tip)
       b.bezelStyle = .accessoryBarAction
-      b.isBordered = false
+      b.showsBorderOnlyWhileMouseInside = true
+      b.symbolConfiguration = .init(pointSize: 13, weight: .medium)
+      b.contentTintColor = .secondaryLabelColor
       b.toolTip = tip
       b.target = self
       b.action = sel
       bar.addSubview(b)
     }
     urlField.placeholderString = "Search or enter address"
-    urlField.font = .systemFont(ofSize: 12)
-    urlField.bezelStyle = .roundedBezel
+    urlField.font = .systemFont(ofSize: 13)
+    urlField.isBordered = false
+    urlField.drawsBackground = false
     urlField.focusRingType = .none
     urlField.lineBreakMode = .byTruncatingTail
     urlField.usesSingleLineMode = true
     urlField.delegate = self
     urlField.target = self
     urlField.action = #selector(submitURL)
+    urlBox.boxType = .custom
+    urlBox.titlePosition = .noTitle
+    urlBox.borderWidth = 0
+    urlBox.cornerRadius = 14
+    urlBox.fillColor = .quaternarySystemFill
+    urlBox.field = urlField
+    bar.addSubview(urlBox)
     bar.addSubview(urlField)
 
     root.addSubview(bar)
@@ -311,10 +336,12 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
     let b = root.bounds
     let h = Panel.barHeight
     bar.frame = NSRect(x: 0, y: b.height - h, width: b.width, height: h)
-    backButton.frame = NSRect(x: 6, y: 4, width: 24, height: 22)
-    forwardButton.frame = NSRect(x: 30, y: 4, width: 24, height: 22)
-    reloadButton.frame = NSRect(x: 54, y: 4, width: 24, height: 22)
-    urlField.frame = NSRect(x: 84, y: 4, width: max(40, b.width - 92), height: 22)
+    backButton.frame = NSRect(x: 6, y: 5, width: 28, height: 28)
+    forwardButton.frame = NSRect(x: 34, y: 5, width: 28, height: 28)
+    reloadButton.frame = NSRect(x: 62, y: 5, width: 28, height: 28)
+    urlBox.frame = NSRect(x: 96, y: 5, width: max(40, b.width - 102), height: 28)
+    let th = urlField.intrinsicContentSize.height
+    urlField.frame = NSRect(x: urlBox.frame.minX + 12, y: ((h - th) / 2).rounded(), width: max(16, urlBox.frame.width - 24), height: th)
     web.frame = NSRect(x: 0, y: 0, width: b.width, height: max(0, b.height - h))
   }
 
@@ -773,7 +800,14 @@ final class Tracker {
       }
       if Date() < p.settleUntil { hide(p); continue }
       let (body, radius) = Tracker.body(frac, floating: place.floating, in: rw.bounds, ins)
-      if let l = p.window.contentView?.layer, l.cornerRadius != CGFloat(radius) { l.cornerRadius = CGFloat(radius) }
+      if let l = p.window.contentView?.layer {
+        if l.cornerRadius != CGFloat(radius) { l.cornerRadius = CGFloat(radius) }
+        let underHeader = (place.floating ? ins.floatHeader : ins.header) > 0
+        let corners: CACornerMask = underHeader
+          ? [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+          : [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        if l.maskedCorners != corners { l.maskedCorners = corners }
+      }
       guard body.width > 20, body.height > 20 else { hide(p); continue }
       let x0 = (body.minX).rounded(.up), x1 = (body.maxX).rounded(.down)
       let y0 = (body.minY).rounded(.up), y1 = (body.maxY).rounded(.down)
