@@ -135,14 +135,13 @@ enum RexChrome {
 func orNull(_ v: Any?) -> Any { v ?? NSNull() }
 
 func log(_ s: String) {
-  FileHandle.standardError.write(("[rexweb] " + s + "\n").data(using: .utf8)!)
+  FileHandle.standardError.write(Data("[rexweb] \(s)\n".utf8))
 }
 
 enum Rex {
   static let queue = DispatchQueue(label: "rexweb.rex", attributes: .concurrent)
 
-  @discardableResult
-  static func run(_ args: [String]) -> Data? {
+  static func process(_ args: [String]) -> Process {
     let p = Process()
     if config.rexBin.contains("/") {
       p.executableURL = URL(fileURLWithPath: config.rexBin)
@@ -151,9 +150,15 @@ enum Rex {
       p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
       p.arguments = [config.rexBin] + args
     }
+    p.standardError = FileHandle.nullDevice
+    return p
+  }
+
+  @discardableResult
+  static func run(_ args: [String]) -> Data? {
+    let p = process(args)
     let out = Pipe()
     p.standardOutput = out
-    p.standardError = FileHandle.nullDevice
     do { try p.run() } catch { log("rex failed: \(error)"); return nil }
     let data = out.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
@@ -167,6 +172,13 @@ enum Rex {
   }
 
   static func async(_ args: [String]) { queue.async { run(args) } }
+
+  static let paneScript = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/rexweb-pane").path
+
+  /// The arguments that end a `rex split` or `rex run` which opens a browser pane at `url`.
+  static func paneCommand(_ url: String) -> [String] {
+    ["--shell=none", "--label", "browser", "--", "env", "REXWEB_FOCUS=true", paneScript, url]
+  }
 
   static var version: String?
   static func checkVersion() {
@@ -207,7 +219,7 @@ final class OverlayWindow: NSWindow {
   override var canBecomeMain: Bool { true }
 }
 
-final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDelegate {
+final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDelegate, NSWindowDelegate {
   let id: String
   let session: String
   let window: OverlayWindow
@@ -223,12 +235,13 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
   var lastLabel = ""
   var visible = false
   var lastFrame = NSRect.zero
-  var layoutKey = ""
+  var layoutKey: LayoutKey?
   var settleUntil = Date.distantPast
   var lastActive = Date()
   var focusedInRex = false
   var pendingFocus = false
   var focusURLWhenShown = false
+  var observations: [NSKeyValueObservation] = []
 
   static let barHeight: CGFloat = 30
   static let store = WKWebsiteDataStore(forIdentifier: UUID(uuidString: "6F1C0D2A-9C3B-4E55-9B7A-5E3B0AEB0001")!)
@@ -291,19 +304,21 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
     root.addSubview(bar)
     root.addSubview(web)
     layout()
-    NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
-      self?.layout()
-    }
-    NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
-      guard let self else { return }
-      self.lastActive = Date()
-      Rex.async(["focus", "-s", self.session, self.id])
-    }
-    web.addObserver(self, forKeyPath: "title", options: .new, context: nil)
-    web.addObserver(self, forKeyPath: "URL", options: .new, context: nil)
-    web.addObserver(self, forKeyPath: "canGoBack", options: .new, context: nil)
-    web.addObserver(self, forKeyPath: "canGoForward", options: .new, context: nil)
+    window.delegate = self
+    observations = [
+      web.observe(\.title) { [weak self] _, _ in self?.updateChrome() },
+      web.observe(\.url) { [weak self] _, _ in self?.updateChrome() },
+      web.observe(\.canGoBack) { [weak self] _, _ in self?.updateChrome() },
+      web.observe(\.canGoForward) { [weak self] _, _ in self?.updateChrome() },
+    ]
     updateChrome()
+  }
+
+  func windowDidResize(_ n: Notification) { layout() }
+
+  func windowDidBecomeKey(_ n: Notification) {
+    lastActive = Date()
+    Rex.async(["focus", "-s", session, id])
   }
 
   func layout() {
@@ -316,10 +331,6 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
     reloadButton.frame = NSRect(x: 54, y: 4, width: 24, height: 22)
     urlField.frame = NSRect(x: 84, y: 4, width: max(40, b.width - 92), height: 22)
     web.frame = NSRect(x: 0, y: 0, width: b.width, height: max(0, b.height - h))
-  }
-
-  override func observeValue(forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?) {
-    updateChrome()
   }
 
   func updateChrome() {
@@ -345,9 +356,9 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
     let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     if s.isEmpty { return nil }
     if s.contains("://") || s.hasPrefix("about:") || s.hasPrefix("data:") { return URL(string: s) }
-    if s.hasPrefix("localhost") || s.hasPrefix("127.") || s.hasPrefix("[::1]") || s.range(of: #"^\d+$"#, options: .regularExpression) != nil {
-      let hostPort = s.range(of: #"^\d+$"#, options: .regularExpression) != nil ? "localhost:\(s)" : s
-      return URL(string: "http://" + hostPort)
+    let isPort = s.allSatisfy { ("0"..."9").contains($0) }
+    if isPort || s.hasPrefix("localhost") || s.hasPrefix("127.") || s.hasPrefix("[::1]") {
+      return URL(string: "http://" + (isPort ? "localhost:\(s)" : s))
     }
     if !s.contains(" ") && s.contains(".") { return URL(string: "https://" + s) }
     let q = s.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&+=?#"))) ?? s
@@ -454,7 +465,7 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
     popups.forEach { $0.window.close() }
     popups = []
     finishWaiters("closed")
-    for k in ["title", "URL", "canGoBack", "canGoForward"] { web.removeObserver(self, forKeyPath: k) }
+    observations = []
     window.orderOut(nil)
     window.close()
   }
@@ -606,6 +617,9 @@ enum ChromeCookies {
 
 struct RexWindow { let number: Int; let name: String; let bounds: CGRect }
 
+/// What a panel's frame depends on; when it changes, the panel waits for Rex to settle.
+struct LayoutKey: Equatable { let frac: CGRect; let floating: Bool; let insets: Insets; let window: Int }
+
 final class Tracker {
   var views: [String: [String: Any]] = [:]
   var displayed: [String: Bool] = [:]
@@ -615,8 +629,6 @@ final class Tracker {
   var focusedSession: String?
   var refreshing = Set<String>()
   var dirty = Set<String>()
-  var eventsProcess: Process?
-  var rexWasActive = false
   var insets = RexChrome.read()
 
   func start() {
@@ -630,21 +642,21 @@ final class Tracker {
   }
 
   func startEvents() {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: config.rexBin)
-    p.arguments = ["events", "--all", "--json"]
+    let p = Rex.process(["events", "--all", "--json"])
     let out = Pipe()
     p.standardOutput = out
-    p.standardError = FileHandle.nullDevice
     out.fileHandleForReading.readabilityHandler = { [weak self] h in
       let d = h.availableData
-      if d.isEmpty { return }
+      if d.isEmpty { h.readabilityHandler = nil; return }
       DispatchQueue.main.async { self?.refreshAll() }
     }
     p.terminationHandler = { [weak self] _ in
       DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self?.startEvents() }
     }
-    do { try p.run(); eventsProcess = p } catch { log("events failed: \(error)") }
+    do { try p.run() } catch {
+      log("events failed: \(error)")
+      DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.startEvents() }
+    }
   }
 
   func refreshAll() {
@@ -755,7 +767,9 @@ final class Tracker {
   func tick() {
     let panels = App.shared.panels.values
     if panels.isEmpty { return }
-    let (rexWins, order) = Tracker.rexWindows()
+    // Only ask the window server when some panel has a place in Rex to show.
+    lazy var windows = Tracker.rexWindows()
+    lazy var ours = Set(panels.map { $0.window.windowNumber })
     let rexActive = NSWorkspace.shared.frontmostApplication?.bundleIdentifier?.hasPrefix("com.superlogical.rex") == true
     let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
 
@@ -763,9 +777,9 @@ final class Tracker {
       guard displayed[p.id] == true, let v = views[p.session], let place = Tracker.placement(of: p.id, in: v) else { hide(p); continue }
       let ins = insets
       let frac = place.rect
-      guard let rw = window(for: p, place, v, rexWins, primaryHeight) else { hide(p); continue }
+      guard let rw = window(for: p, place, v, windows.rex, primaryHeight) else { hide(p); continue }
 
-      let key = "\(frac) \(place.floating) \(ins) \(rw.number)"
+      let key = LayoutKey(frac: frac, floating: place.floating, insets: ins, window: rw.number)
       if key != p.layoutKey {
         p.layoutKey = key
         p.settleUntil = Date().addingTimeInterval(0.4)
@@ -780,9 +794,8 @@ final class Tracker {
       let ns = NSRect(x: x0, y: primaryHeight - y1, width: x1 - x0, height: y1 - y0)
       if ns != p.lastFrame { p.window.setFrame(ns, display: true); p.lastFrame = ns }
 
-      let mine = p.window.windowNumber
-      let iMine = order.firstIndex(of: mine), iRex = order.firstIndex(of: rw.number)
-      let ours = Set(App.shared.panels.values.map { $0.window.windowNumber })
+      let order = windows.order
+      let iMine = order.firstIndex(of: p.window.windowNumber), iRex = order.firstIndex(of: rw.number)
       var stacked = false
       if let iMine, let iRex, iMine < iRex {
         stacked = order[(iMine + 1)..<iRex].allSatisfy { ours.contains($0) }
@@ -800,7 +813,6 @@ final class Tracker {
       }
       p.focusedInRex = isFocused
     }
-    rexWasActive = rexActive
   }
 
   func learnWindows() {
@@ -870,7 +882,7 @@ final class Tracker {
 final class Server {
   var listener: NWListener!
 
-  static func refuse(method: String, path: String, headers: [String: String]) -> (Int, String)? {
+  static func refuse(method: String, route: String, headers: [String: String]) -> (Int, String)? {
     if headers["origin"] != nil || headers["sec-fetch-site"] != nil || headers["sec-fetch-mode"] != nil {
       return (403, "rexweb doesn't accept requests from web pages")
     }
@@ -879,7 +891,6 @@ final class Server {
       return (403, "rexweb only accepts requests to 127.0.0.1:\(config.port)")
     }
     guard method == "POST" else { return (405, "use POST") }
-    let route = path.split(separator: "?").first.map(String.init) ?? path
     if route == "/health" { return nil }
     guard Auth.matches(headers["x-rexweb-token"]) else {
       return (401, "missing or wrong token; send the contents of ~/.rexweb/token in an x-rexweb-token header")
@@ -905,7 +916,8 @@ final class Server {
   }
 
   func read(_ conn: NWConnection, _ sofar: Data) {
-    conn.receive(minimumIncompleteLength: 1, maximumLength: 1 << 22) { data, _, done, _ in
+    conn.receive(minimumIncompleteLength: 1, maximumLength: 1 << 22) { data, _, done, error in
+      if error != nil { return conn.cancel() }
       var buf = sofar
       if let data { buf.append(data) }
       guard let split = buf.range(of: Data("\r\n\r\n".utf8)) else {
@@ -924,19 +936,26 @@ final class Server {
       let request = lines.first?.split(separator: " ") ?? []
       let method = request.first.map(String.init) ?? ""
       let path = request.dropFirst().first.map(String.init) ?? "/"
+      let route = String(path.prefix { $0 != "?" })
       let respond = { (status: Int, out: Any) in
         let bytes = (try? JSONSerialization.data(withJSONObject: out, options: [.fragmentsAllowed])) ?? Data("{}".utf8)
         let top = "HTTP/1.1 \(status) X\r\ncontent-type: application/json\r\ncontent-length: \(bytes.count)\r\nconnection: close\r\n\r\n"
         conn.send(content: Data(top.utf8) + bytes, completion: .contentProcessed { _ in conn.cancel() })
       }
-      if let refusal = Server.refuse(method: method, path: path, headers: headers) { return respond(refusal.0, ["error": refusal.1]) }
+      if let refusal = Server.refuse(method: method, route: route, headers: headers) { return respond(refusal.0, ["error": refusal.1]) }
       let input = (try? JSONSerialization.jsonObject(with: Data(body))) as? [String: Any] ?? [:]
-      App.shared.handle(path: path, input: input, reply: respond)
+      App.shared.handle(route: route, input: input, reply: respond)
     }
   }
 }
 
 enum JS {
+  /// Finds an element by snapshot ref (e3 or @e3) or CSS selector.
+  static let find = #"""
+  const find = t => /^@?e\d+$/.test(t) ? document.querySelector(`[data-rexweb-ref="${t.replace('@','')}"]`) : document.querySelector(t);
+
+  """#
+
   static let snapshot = #"""
   const max = args.max || 400;
   const sel = 'a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem],[role=option],[role=switch],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
@@ -963,18 +982,18 @@ enum JS {
   return { url: location.href, title: document.title, elements: lines.join('\n'), text };
   """#
 
-  static let resolve = #"""
+  static let resolve = find + #"""
   const t = args.target;
-  const el = /^@?e\d+$/.test(t) ? document.querySelector(`[data-rexweb-ref="${t.replace('@','')}"]`) : document.querySelector(t);
+  const el = find(t);
   if (!el) return { error: 'no element for ' + t + ' (run snapshot first for e-refs)' };
   el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
   const r = el.getBoundingClientRect();
   return { x: r.left + r.width / 2, y: r.top + r.height / 2, tag: el.tagName.toLowerCase() };
   """#
 
-  static let fill = #"""
+  static let fill = find + #"""
   const t = args.target;
-  let el = t ? (/^@?e\d+$/.test(t) ? document.querySelector(`[data-rexweb-ref="${t.replace('@','')}"]`) : document.querySelector(t)) : document.activeElement;
+  const el = t ? find(t) : document.activeElement;
   if (!el) return { error: 'no element for ' + t };
   el.focus();
   if (el.isContentEditable) {
@@ -1048,11 +1067,10 @@ enum Links {
   }
 
   static func openInRex(_ url: URL) {
-    let pane = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/rexweb-pane").path
     Rex.queue.async {
       var args = config.linkTarget == "tab" ? ["run"] : ["split", "--split=right"]
       if let s = frontRexSession() { args += ["-s", s] }
-      args += ["--shell=none", "--label", "browser", "--", "env", "REXWEB_FOCUS=true", pane, url.absoluteString]
+      args += Rex.paneCommand(url.absoluteString)
       if Rex.run(args) == nil { DispatchQueue.main.async { forward(url) } }
     }
   }
@@ -1191,9 +1209,7 @@ final class App: NSObject, NSApplicationDelegate {
   }
 
   func openPane(beside id: String, session: String, url: String) {
-    let pane = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/rexweb-pane").path
-    Rex.async(["split", "-s", session, "-b", id, "--split=right", "--shell=none", "--label", "browser",
-               "--", "env", "REXWEB_FOCUS=true", pane, url])
+    Rex.async(["split", "-s", session, "-b", id, "--split=right"] + Rex.paneCommand(url))
   }
 
   func resolve(_ raw: Any?) -> Panel? {
@@ -1213,10 +1229,15 @@ final class App: NSObject, NSApplicationDelegate {
     }
   }
 
-  func handle(path: String, input: [String: Any], reply: @escaping (Int, Any) -> Void) {
+  func setCookies(_ cookies: [HTTPCookie], done: @escaping () -> Void) {
+    let group = DispatchGroup()
+    for c in cookies { group.enter(); Panel.store.httpCookieStore.setCookie(c) { group.leave() } }
+    group.notify(queue: .main, execute: done)
+  }
+
+  func handle(route: String, input: [String: Any], reply: @escaping (Int, Any) -> Void) {
     let ok = { (v: Any) in reply(200, v) }
     let fail = { (s: String) in reply(400, ["error": s]) }
-    let route = path.split(separator: "?").first.map(String.init) ?? path
 
     switch route {
     case "/health":
@@ -1237,9 +1258,9 @@ final class App: NSObject, NSApplicationDelegate {
       let p = Panel(id: id, session: session)
       panels[id] = p
       tracker.refresh(session)
-      if let url = input["url"] as? String, !url.isEmpty { p.load(url) }
-      log("pane \(id.suffix(6)) registered")
       let url = input["url"] as? String ?? ""
+      if !url.isEmpty { p.load(url) }
+      log("pane \(id.suffix(6)) registered")
       if input["focus"] as? Bool == true {
         p.focusURLWhenShown = url.isEmpty
         self.focus(p)
@@ -1250,20 +1271,14 @@ final class App: NSObject, NSApplicationDelegate {
       closePanel(id)
       return ok(["closed": id])
     case "/cookies":
-      let list = input["cookies"] as? [[String: Any]] ?? []
-      var n = 0
-      let group = DispatchGroup()
-      for item in list {
+      let cookies = (input["cookies"] as? [[String: Any]] ?? []).compactMap { item -> HTTPCookie? in
         var props: [HTTPCookiePropertyKey: Any] = [.name: item["name"] as? String ?? "", .value: item["value"] as? String ?? "",
                                                    .domain: item["domain"] as? String ?? "", .path: item["path"] as? String ?? "/"]
         if item["secure"] as? Bool == true { props[.secure] = "TRUE" }
         if let x = (item["expires"] as? NSNumber)?.doubleValue, x > 0 { props[.expires] = Date(timeIntervalSince1970: x) }
-        if let c = HTTPCookie(properties: props) {
-          group.enter(); n += 1
-          Panel.store.httpCookieStore.setCookie(c) { group.leave() }
-        }
+        return HTTPCookie(properties: props)
       }
-      group.notify(queue: .main) { ok(["set": n]) }
+      setCookies(cookies) { ok(["set": cookies.count]) }
       return
     case "/links":
       let current = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!).flatMap { Bundle(url: $0)?.bundleIdentifier } ?? ""
@@ -1277,13 +1292,11 @@ final class App: NSObject, NSApplicationDelegate {
     case "/cookies/import":
       let domains = input["domains"] as? [String] ?? []
       let profile = input["profile"] as? String
-      Rex.queue.async {
+      DispatchQueue.global(qos: .userInitiated).async {
         do {
           let (cookies, skipped) = try ChromeCookies.read(profile: profile, domains: domains)
           DispatchQueue.main.async {
-            let group = DispatchGroup()
-            for c in cookies { group.enter(); Panel.store.httpCookieStore.setCookie(c) { group.leave() } }
-            group.notify(queue: .main) {
+            self.setCookies(cookies) {
               let reloadIDs = input["reload"] as? Bool == true ? self.panels.values.map { p in p.web.reload(); return p.id } : []
               ok(["imported": cookies.count, "skipped": skipped, "reloaded": reloadIDs])
             }
@@ -1303,7 +1316,7 @@ final class App: NSObject, NSApplicationDelegate {
 
     if ["/click", "/type", "/press"].contains(route), !p.visible {
       func retry(_ left: Int) {
-        if p.visible { return handle(path: path, input: input, reply: reply) }
+        if p.visible { return handle(route: route, input: input, reply: reply) }
         if left == 0 {
           return fail("this pane isn't on screen, so it can't take clicks or typing. Show its Rex window and try again. eval, snapshot, and screenshot still work.")
         }

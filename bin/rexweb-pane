@@ -13,6 +13,7 @@ focus="${REXWEB_FOCUS:-false}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
 command -v jq >/dev/null 2>&1 || { printf '  rexweb needs jq. Install it with: brew install jq\n'; sleep 3600; exit 1; }
+target="$(jq -nc --arg id "$id" '{id:$id}')"
 
 post() {
   curl -s -m "${3:-3}" -X POST "http://127.0.0.1:$port$1" -H 'content-type: application/json' \
@@ -64,7 +65,7 @@ connect() {
   esac
 }
 
-cleanup() { post /close "$(jq -nc --arg id "$id" '{id:$id}')" 1 >/dev/null; exit 0; }
+cleanup() { post /close "$target" 1 >/dev/null; exit 0; }
 trap cleanup EXIT HUP INT TERM
 
 missing=0
@@ -74,7 +75,7 @@ focus=false
 
 while [ "$missing" -lt 30 ]; do
   sleep 2 & wait $!
-  info="$(post /info "$(jq -nc --arg id "$id" '{id:$id}')" 2)"
+  info="$(post /info "$target" 2)"
   if cur="$(jq -er '.url // empty' <<<"$info" 2>/dev/null)"; then
     url="$cur"; missing=0
     show "rexweb · $url"
