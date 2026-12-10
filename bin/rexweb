@@ -43,7 +43,7 @@ Sign-in and links:
 
 Setup:
   doctor      Check that rexweb is installed and can see Rex
-  skill       Print the guide for coding agents
+  skill       Set up coding agents to use rexweb, or print their guide
 
 Options:
   -h, --help     help for rexweb
@@ -104,10 +104,33 @@ Options:
 EOF
     ;;
     skill) cat <<'EOF'
-Print the guide for coding agents that use rexweb.
+Set up coding agents such as Claude Code and Codex to use rexweb, or print
+the guide they follow.
+
+setup installs a small skill into each agent found on this machine. The skill
+tells the agent to run "rexweb skill show" and follow the guide it prints, so
+updating rexweb updates what agents read. If no agent is found, the skill goes
+into the shared ~/.agents/skills directory that most agents read.
+
+Each agent's skill goes into the config directory its environment variable
+names, CLAUDE_CONFIG_DIR for Claude Code or CODEX_HOME for Codex, or into the
+agent's default directory when the variable isn't set. A skill named rexweb
+that rexweb didn't install is left alone unless you pass --force. Running setup
+again is safe.
+
+Commands:
+  show        Print the guide for coding agents (the default)
+  setup       Install the rexweb skill into coding agents
+  remove      Remove the rexweb skill from coding agents
+  status      Print where the rexweb skill is installed
 
 Usage:
-  rexweb skill
+  rexweb skill [show|setup|remove|status] [flags]
+
+Options:
+      --agent AGENT  use only AGENT, which is claude or codex (repeatable; setup and remove)
+      --force        replace a skill named rexweb that rexweb didn't install (setup)
+      --json         output the result as JSON (status)
 EOF
     ;;
     ls|list) cat <<'EOF'
@@ -380,6 +403,50 @@ parse() {
 
 target() { jq -nc --arg id "$block" '{id:$id}'; }
 
+# The skill "rexweb skill setup" installs. It only points at "rexweb skill
+# show", so the guide always matches the installed CLI.
+skill_md() {
+  cat <<'EOF'
+---
+name: rexweb
+description: Browse and test web pages in a real WebKit browser pane inside Rex. Use for any task that needs a web browser when running in Rex (REX_BLOCK is set), such as opening a URL or a localhost app, reading a page's text and controls, clicking, typing, running JavaScript, waiting for content, or taking screenshots.
+metadata:
+  rexweb-stub: "1"
+---
+<!-- Installed by "rexweb skill setup". Remove it with "rexweb skill remove". -->
+
+Run `rexweb skill show` and follow the guide it prints. The guide comes from
+the installed rexweb, so it describes the commands this version has.
+
+If `rexweb` isn't on PATH, run `~/.local/bin/rexweb skill show`. If that fails
+too, rexweb isn't installed: say so and stop.
+EOF
+}
+
+skill_ours() { grep -q '^  rexweb-stub:' "$1" 2>/dev/null; }
+
+# Print "AGENT<TAB>DIR" for each skill directory. $1 is "setup" for the agents
+# to install into, or "all" for every directory rexweb may have used. The rest
+# of the arguments name agents to limit it to.
+skill_targets() {
+  local mode="$1" a; shift
+  local claude="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills" codex="${CODEX_HOME:-$HOME/.codex}/skills"
+  if [ $# -gt 0 ]; then
+    for a in "$@"; do
+      case "$a" in claude) printf 'claude\t%s\n' "$claude" ;; codex) printf 'codex\t%s\n' "$codex" ;; esac
+    done
+    return
+  fi
+  if [ "$mode" = all ]; then
+    printf 'claude\t%s\ncodex\t%s\nshared\t%s\n' "$claude" "$codex" "$HOME/.agents/skills"
+    return
+  fi
+  local found=0
+  if [ -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" ]; then printf 'claude\t%s\n' "$claude"; found=1; fi
+  if [ -d "${CODEX_HOME:-$HOME/.codex}" ]; then printf 'codex\t%s\n' "$codex"; found=1; fi
+  if [ "$found" = 0 ]; then printf 'shared\t%s\n' "$HOME/.agents/skills"; fi
+}
+
 need() { [ "$1" -ge 2 ] || die "flag needs an argument: $2"; }
 
 pane_line() { jq -r '"\(.id | .[-6:])  \(if .visible then "●" else "○" end)  \((.title // "") | .[0:48])  \(.url | if length > 90 then .[0:89] + "…" else . end)"'; }
@@ -400,8 +467,76 @@ case "$cmd" in
     ;;
 
   skill)
-    for g in "$self/AGENTS.md" "$self/../AGENTS.md"; do [ -f "$g" ] && { cat "$g"; exit 0; }; done
-    die "AGENTS.md not found. Reinstall rexweb."
+    sub=show
+    case "${1:-}" in -*|"") ;; *) sub="$1"; shift ;; esac
+    agents=() force=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --agent) need $# "$1"; agents+=("$2"); shift 2 ;;
+        --agent=*) agents+=("${1#*=}"); shift ;;
+        --force) force=1; shift ;;
+        --json) json=1; shift ;;
+        -h|--help) help_cmd skill; exit 0 ;;
+        *) die "unknown argument: $1" ;;
+      esac
+    done
+    for a in ${agents[@]+"${agents[@]}"}; do
+      case "$a" in claude|codex) ;; *) die "unknown agent \"$a\". Use claude or codex." ;; esac
+    done
+    case "$sub" in
+      show)
+        for g in "$self/AGENTS.md" "$self/../AGENTS.md"; do [ -f "$g" ] && { cat "$g"; exit 0; }; done
+        die "AGENTS.md not found. Reinstall rexweb."
+        ;;
+      setup)
+        targets="$(skill_targets setup ${agents[@]+"${agents[@]}"})"
+        conflict=0
+        while IFS=$'\t' read -r agent dir; do
+          f="$dir/rexweb/SKILL.md"
+          if [ -f "$f" ] && ! skill_ours "$f" && [ "$force" = 0 ]; then
+            echo "skipped $agent: $f wasn't installed by rexweb. Pass --force to replace it." >&2
+            conflict=1
+          elif [ -f "$f" ] && [ "$(skill_md)" = "$(cat "$f")" ]; then
+            echo "$agent: up to date in $f"
+          else
+            mkdir -p "$dir/rexweb"
+            skill_md > "$f"
+            echo "$agent: installed $f"
+          fi
+        done <<<"$targets"
+        exit "$conflict"
+        ;;
+      remove)
+        targets="$(skill_targets all ${agents[@]+"${agents[@]}"})"
+        while IFS=$'\t' read -r agent dir; do
+          f="$dir/rexweb/SKILL.md"
+          if [ -f "$f" ] && skill_ours "$f"; then
+            rm -f "$f"; rmdir "$dir/rexweb" 2>/dev/null || true
+            echo "$agent: removed $f"
+          elif [ -f "$f" ]; then
+            echo "$agent: left $f alone, because rexweb didn't install it"
+          fi
+        done <<<"$targets"
+        ;;
+      status)
+        targets="$(skill_targets all)"
+        rows=()
+        while IFS=$'\t' read -r agent dir; do
+          f="$dir/rexweb/SKILL.md" state=missing
+          if [ -f "$f" ] && skill_ours "$f"; then
+            if [ "$(skill_md)" = "$(cat "$f")" ]; then state=installed; else state=outdated; fi
+          elif [ -f "$f" ]; then state=other
+          fi
+          rows+=("$(jq -nc --arg a "$agent" --arg p "$f" --arg s "$state" '{agent:$a, path:$p, state:$s}')")
+        done <<<"$targets"
+        if [ "$json" = 1 ]; then printf '%s\n' "${rows[@]}" | jq -s '{skills: .}'
+        else printf '%s\n' "${rows[@]}" | jq -r '"\(.agent)\t\(.state | if . == "installed" then "installed"
+          elif . == "outdated" then "outdated, run: rexweb skill setup"
+          elif . == "other" then "a skill named rexweb that rexweb didn'"'"'t install"
+          else "not installed" end)\t\(.path)"' | column -t -s $'\t'; fi
+        ;;
+      *) die "unknown skill command \"$sub\". Run \"rexweb skill --help\"." ;;
+    esac
     ;;
 
   doctor)
@@ -422,6 +557,9 @@ case "$cmd" in
     if [ -f "$HOME/.config/rex/rexweb/init.lua" ] && grep -Eqs "require[[:space:]]*\(?[\"']rexweb" "${REX_CONFIG:-$HOME/.config/rex/init.lua}"; then
       check 1 lua "Shift-Cmd-B and the palette actions are set up"
     else check 0 lua "the rexweb Lua module isn't set up. Run ./install.sh in the rexweb repo"; fi
+    skills="$("$0" skill status --json 2>/dev/null | jq -r '[.skills[] | select(.state == "installed" or .state == "outdated") | .agent] | join(", ")' 2>/dev/null || true)"
+    if [ -n "$skills" ]; then check 1 skill "coding agents have the rexweb skill: $skills"
+    else check 1 skill "no coding agent has the rexweb skill. To add it, run: rexweb skill setup"; fi
     if [ -f "$cfg" ] && ! jq -e 'type == "object"' "$cfg" >/dev/null 2>&1; then check 0 config "$cfg isn't a valid JSON object"; fi
     if [ -n "$app" ] && { raw /health >/dev/null 2>&1 || { open -g "$app"; for _ in $(seq 1 50); do raw /health >/dev/null 2>&1 && break; sleep 0.1; done; raw /health >/dev/null 2>&1; }; }; then
       h="$(raw /health)"

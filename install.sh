@@ -48,6 +48,8 @@ if ! grep -Eqs "require[[:space:]]*\(?[\"']rexweb[\"']" "$config_file"; then
 fi
 rex config reload >/dev/null 2>&1 || echo "warning: rex config reload failed. Check $config_file with: rex config check" >&2
 
+"$bindir/rexweb" skill setup || echo "warning: couldn't set up the rexweb skill for every coding agent. See: rexweb skill status" >&2
+
 echo
 case ":$PATH:" in
   *":$bindir:"*) "$bindir/rexweb" doctor || true ;;

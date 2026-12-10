@@ -17,6 +17,11 @@ The script asks no questions and is safe to run again. It ends with
 `rexweb doctor`. If it says `~/.local/bin` isn't on PATH, run
 `export PATH="$HOME/.local/bin:$PATH"` or call `~/.local/bin/rexweb`.
 
+The installer also runs `rexweb skill setup`, which adds a `rexweb` skill to
+Claude Code and Codex. The skill only tells the agent to run `rexweb skill show`
+and follow this guide. `rexweb skill status` shows where it's installed, and
+`rexweb skill remove` takes it out.
+
 Update with `git -C ~/src/rexweb pull && ~/src/rexweb/install.sh`. Reinstalling
 restarts RexWeb, so open panes go blank for about 2 seconds and reload.
 

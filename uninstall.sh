@@ -13,6 +13,7 @@ if [ -x "$cli" ]; then
     echo "putting your previous default browser back (macOS asks you to confirm)"
     "$cli" links off || echo "warning: couldn't restore your default browser. Choose one in System Settings > Desktop & Dock." >&2
   fi
+  "$cli" skill remove 2>/dev/null || true
   if command -v rex >/dev/null 2>&1; then
     "$cli" ls --json 2>/dev/null | jq -r '.panels[].id' 2>/dev/null | while read -r id; do
       rex block close "$id" >/dev/null 2>&1 || true

@@ -143,6 +143,21 @@ after about a second. `snapshot`, `eval`, and `screenshot` work either way.
 [AGENTS.md](AGENTS.md) is the guide for coding agents. `rexweb skill` prints
 the same guide.
 
+`install.sh` runs `rexweb skill setup`, which gives Claude Code and Codex a
+`rexweb` skill. It goes in `$CLAUDE_CONFIG_DIR/skills` or `~/.claude/skills`,
+and `$CODEX_HOME/skills` or `~/.codex/skills`, or in `~/.agents/skills` if
+neither agent is found. The skill tells the agent to run `rexweb skill show`,
+so updating rexweb updates the guide. Run `rexweb skill status` to see where
+it's installed, and `rexweb skill remove` to take it out. A skill named
+`rexweb` that you wrote yourself is left alone unless you pass `--force`.
+
+To have Claude Code use rexweb instead of Claude in Chrome, turn Chrome off
+with `/chrome`, or deny its tools in `settings.json`:
+
+```json
+{ "permissions": { "deny": ["mcp__claude-in-chrome"] } }
+```
+
 ## Signing in
 
 All browser panes share one profile. It survives restarts. You sign in to a
