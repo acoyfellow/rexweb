@@ -3,6 +3,11 @@
 # view over this pane's body; this process keeps the pane alive, re-registers
 # the panel if RexWeb restarts, and closes the panel when the pane goes away.
 set -u
+# Run under the "browser" program beside this script when there is one, so Rex
+# gives the pane its browser icon and shows the page title. See browser.c.
+if [ "${REXWEB_PANE_CHILD:-}" != 1 ] && [ -x "$(dirname "${BASH_SOURCE[0]}")/browser" ]; then
+  exec "$(dirname "${BASH_SOURCE[0]}")/browser" "$@"
+fi
 PATH="$PATH:/usr/bin:/opt/homebrew/bin:/usr/local/bin"
 url="${1:-}"
 cfg="$HOME/.rexweb/config.json"
@@ -17,6 +22,15 @@ command -v jq >/dev/null 2>&1 || { printf '  rexweb needs jq. Install it with: b
 post() {
   curl -s -m "${3:-3}" -X POST "http://127.0.0.1:$port$1" -H 'content-type: application/json' \
     -H "x-rexweb-token: $(cat "$HOME/.rexweb/token" 2>/dev/null)" -d "$2"
+}
+
+# Name the tab after the page, as a terminal title.
+titled=""
+title() {
+  local t="${1//[[:cntrl:]]/}"
+  [ "$t" = "$titled" ] && return
+  titled="$t"
+  printf '\033]2;%s\007' "$t"
 }
 
 shown=""
@@ -78,6 +92,7 @@ while [ "$missing" -lt 30 ]; do
   if cur="$(jq -er '.url // empty' <<<"$info" 2>/dev/null)"; then
     url="$cur"; missing=0
     show "rexweb · $url"
+    title "$(jq -r '(.title // "") | if . == "" then empty else . end' <<<"$info" 2>/dev/null || true)"
   elif ! jq -e '.id' <<<"$info" >/dev/null 2>&1; then
     connect
   fi

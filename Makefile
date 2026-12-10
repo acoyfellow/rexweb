@@ -6,11 +6,13 @@ ARCH := $(shell uname -m)
 .PHONY: build install uninstall clean
 build: $(APP)
 
-$(APP): Sources/RexWeb.swift Info.plist bin/rexweb-pane bin/rexweb AGENTS.md
+$(APP): Sources/RexWeb.swift Sources/browser.c Info.plist bin/rexweb-pane bin/rexweb AGENTS.md
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
 	swiftc -O -swift-version 5 -target $(ARCH)-apple-macos14 Sources/RexWeb.swift -o $(APP)/Contents/MacOS/RexWeb
 	cp Info.plist $(APP)/Contents/Info.plist
 	cp bin/rexweb-pane bin/rexweb AGENTS.md $(APP)/Contents/Resources/
+	cc -O2 -Wall -mmacosx-version-min=14.0 Sources/browser.c -o $(APP)/Contents/Resources/browser
+	codesign --force --sign - $(APP)/Contents/Resources/browser
 	codesign --force --sign - $(APP)
 	touch $(APP)
 
