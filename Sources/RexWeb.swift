@@ -222,6 +222,9 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
   var requested: URL?
   var lastLabel = ""
   var visible = false
+  var parked = false
+  var rexGoneSince: Date?
+  var strandedSince: Date?
   var lastFrame = NSRect.zero
   var layoutKey = ""
   var settleUntil = Date.distantPast
@@ -250,7 +253,8 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
     window.hasShadow = false
     window.backgroundColor = .clear
     window.isOpaque = false
-    window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+    window.collectionBehavior = [.fullScreenAuxiliary]
+    window.animationBehavior = .none
 
     let root = NSView()
     root.wantsLayer = true
@@ -604,7 +608,7 @@ enum ChromeCookies {
   }
 }
 
-struct RexWindow { let number: Int; let name: String; let bounds: CGRect }
+struct RexWindow { let number: Int; let name: String; var bounds: CGRect }
 
 final class Tracker {
   var views: [String: [String: Any]] = [:]
@@ -616,6 +620,9 @@ final class Tracker {
   var refreshing = Set<String>()
   var dirty = Set<String>()
   var eventsProcess: Process?
+  var eventBuffer = Data()
+  var cliClients = Set<String>()
+  var viewEpoch: [String: Int] = [:]
   var rexWasActive = false
   var insets = RexChrome.read()
 
@@ -639,12 +646,57 @@ final class Tracker {
     out.fileHandleForReading.readabilityHandler = { [weak self] h in
       let d = h.availableData
       if d.isEmpty { return }
-      DispatchQueue.main.async { self?.refreshAll() }
+      DispatchQueue.main.async { self?.received(d) }
     }
     p.terminationHandler = { [weak self] _ in
       DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self?.startEvents() }
     }
     do { try p.run(); eventsProcess = p } catch { log("events failed: \(error)") }
+  }
+
+  func received(_ data: Data) {
+    eventBuffer.append(data)
+    var changed = false
+    while let nl = eventBuffer.firstIndex(of: 10) {
+      let line = eventBuffer.subdata(in: eventBuffer.startIndex..<nl)
+      eventBuffer.removeSubrange(eventBuffer.startIndex...nl)
+      guard let e = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { changed = true; continue }
+      if handle(event: e) { changed = true }
+    }
+    if changed { refreshAll() }
+  }
+
+  func handle(event e: [String: Any]) -> Bool {
+    let payload = e["payload"] as? [String: Any] ?? [:]
+    switch e["type"] as? String {
+    case "client_joined":
+      let client = payload["client"] as? [String: Any] ?? [:]
+      guard (client["info"] as? [String: Any])?["kind"] as? String == "cli", let id = client["client_id"] as? String else { return true }
+      cliClients.insert(id)
+      return false
+    case "client_left":
+      guard let id = payload["client_id"] as? String else { return true }
+      return cliClients.remove(id) == nil
+    case "session_event":
+      let inner = payload["event"] as? [String: Any] ?? [:]
+      let body = inner["payload"] as? [String: Any] ?? [:]
+      switch inner["type"] as? String {
+      case "client_connected", "client_disconnected":
+        guard let id = body["client_id"] as? String else { return true }
+        return !cliClients.contains(id)
+      case "active_window_changed":
+        if let session = payload["session_id"] as? String, let w = body["window_id"] as? String, views[session] != nil {
+          views[session]?["active_window_id"] = w
+          viewEpoch[session, default: 0] += 1
+          tick()
+        }
+        return true
+      default:
+        return true
+      }
+    default:
+      return true
+    }
   }
 
   func refreshAll() {
@@ -655,8 +707,16 @@ final class Tracker {
     if refreshing.contains(session) { dirty.insert(session); return }
     refreshing.insert(session)
     let ids = App.shared.panels.values.filter { $0.session == session }.map(\.id)
+    let epoch = viewEpoch[session, default: 0]
     Rex.queue.async {
       let v = Rex.view(session)
+      if let v {
+        DispatchQueue.main.async {
+          guard self.viewEpoch[session, default: 0] == epoch else { return }
+          self.views[session] = v
+          self.tick()
+        }
+      }
       var shown: [String: Bool] = [:]
       var grids: [String: Rex.Grid] = [:]
       for id in ids {
@@ -668,7 +728,7 @@ final class Tracker {
         self.refreshing.remove(session)
         for (id, d) in shown { self.displayed[id] = d }
         for (id, g) in grids { self.grids[id] = g }
-        if let v { self.views[session] = v; self.reconcile(session) }
+        if v != nil { self.reconcile(session) }
         if self.dirty.remove(session) != nil { self.refresh(session) }
       }
     }
@@ -692,21 +752,22 @@ final class Tracker {
     return out
   }
 
-  static func rexWindows() -> (rex: [RexWindow], order: [Int]) {
+  static func rexWindows() -> (rex: [RexWindow], order: [Int], bounds: [Int: CGRect]) {
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     var rex: [RexWindow] = []
     var order: [Int] = []
+    var bounds: [Int: CGRect] = [:]
     for w in list {
       guard let n = w[kCGWindowNumber as String] as? Int else { continue }
       order.append(n)
+      guard let bd = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bd) else { continue }
+      bounds[n] = r
       let owner = w[kCGWindowOwnerName as String] as? String ?? ""
       let layer = w[kCGWindowLayer as String] as? Int ?? 0
-      guard layer == 0, owner == "Rex" || owner.hasPrefix("Rex ") else { continue }
-      guard let bd = w[kCGWindowBounds as String] as? NSDictionary,
-            let r = CGRect(dictionaryRepresentation: bd), r.width > 200, r.height > 200 else { continue }
+      guard layer == 0, owner == "Rex" || owner.hasPrefix("Rex "), r.width > 200, r.height > 200 else { continue }
       rex.append(RexWindow(number: n, name: w[kCGWindowName as String] as? String ?? "", bounds: r))
     }
-    return (rex, order)
+    return (rex, order, bounds)
   }
 
   static func placement(of id: String, in view: [String: Any]) -> (rect: CGRect, floating: Bool)? {
@@ -755,7 +816,7 @@ final class Tracker {
   func tick() {
     let panels = App.shared.panels.values
     if panels.isEmpty { return }
-    let (rexWins, order) = Tracker.rexWindows()
+    let (rexWins, order, onScreen) = Tracker.rexWindows()
     let rexActive = NSWorkspace.shared.frontmostApplication?.bundleIdentifier?.hasPrefix("com.superlogical.rex") == true
     let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
 
@@ -763,7 +824,24 @@ final class Tracker {
       guard displayed[p.id] == true, let v = views[p.session], let place = Tracker.placement(of: p.id, in: v) else { hide(p); continue }
       let ins = insets
       let frac = place.rect
-      guard let rw = window(for: p, place, v, rexWins, primaryHeight) else { hide(p); continue }
+      let shown = onScreen[p.window.windowNumber]
+      guard var rw = window(for: p, place, v, rexWins, primaryHeight) else { park(p, onScreen: shown != nil); continue }
+      p.rexGoneSince = nil
+      if p.parked {
+        p.parked = false
+        if shown == nil { p.window.orderOut(nil) }
+      } else if p.visible, shown == nil {
+        let since = p.strandedSince ?? Date()
+        p.strandedSince = since
+        if Date().timeIntervalSince(since) > 0.3 { hide(p) }
+      } else {
+        p.strandedSince = nil
+      }
+      if let shown {
+        let f = p.window.frame
+        let dx = shown.minX - f.minX, dy = shown.minY - (primaryHeight - f.maxY)
+        if abs(dx) >= 1 || abs(dy) >= 1 { rw.bounds = rw.bounds.offsetBy(dx: -dx, dy: -dy) }
+      }
 
       let key = "\(frac) \(place.floating) \(ins) \(rw.number)"
       if key != p.layoutKey {
@@ -863,7 +941,23 @@ final class Tracker {
   }
 
   func hide(_ p: Panel) {
-    if p.visible { p.window.orderOut(nil); p.visible = false }
+    if p.visible || p.parked { p.window.orderOut(nil) }
+    p.visible = false
+    p.parked = false
+    p.rexGoneSince = nil
+    p.strandedSince = nil
+  }
+
+  func park(_ p: Panel, onScreen: Bool) {
+    guard p.visible || p.parked else { return }
+    if !onScreen {
+      p.visible = false
+      p.parked = true
+      return
+    }
+    let since = p.rexGoneSince ?? Date()
+    p.rexGoneSince = since
+    if Date().timeIntervalSince(since) > 0.1 { hide(p) }
   }
 }
 
