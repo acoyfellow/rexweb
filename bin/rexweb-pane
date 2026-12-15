@@ -8,11 +8,13 @@ url="${1:-}"
 cfg="$HOME/.rexweb/config.json"
 port="${REXWEB_PORT:-$(jq -r '.port // 18802' "$cfg" 2>/dev/null || echo 18802)}"
 id="${REX_BLOCK:?rexweb-pane must run inside a Rex pane}"
-session="${REX_SESSION:?rexweb-pane must run inside a Rex pane}"
 focus="${REXWEB_FOCUS:-false}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
 command -v jq >/dev/null 2>&1 || { printf '  rexweb needs jq. Install it with: brew install jq\n'; sleep 3600; exit 1; }
+# Rex 1.0 sets only REX_BLOCK in panes; ask Rex which session holds it.
+session="${REX_SESSION:-$(rex whoami --json 2>/dev/null | jq -r '.session_id // empty')}"
+[ -n "$session" ] || { printf '  rexweb-pane must run inside a Rex pane\n'; sleep 3600; exit 1; }
 
 post() {
   curl -s -m "${3:-3}" -X POST "http://127.0.0.1:$port$1" -H 'content-type: application/json' \
