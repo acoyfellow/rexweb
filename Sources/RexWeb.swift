@@ -450,6 +450,12 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
     p.beginSheetModal(for: window) { completionHandler($0 == .OK ? p.urls : nil) }
   }
 
+  // window.close() from the page: close the Rex pane that holds it, which
+  // ends rexweb-pane and closes this panel through /close.
+  func webViewDidClose(_ webView: WKWebView) {
+    Rex.async(["block", "close", "-s", session, id])
+  }
+
   func close() {
     popups.forEach { $0.window.close() }
     popups = []
