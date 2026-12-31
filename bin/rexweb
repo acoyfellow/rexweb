@@ -3,6 +3,7 @@
 set -eo pipefail
 
 cfg="$HOME/.rexweb/config.json"
+rex_config="${REX_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/rex/init.lua}"
 port="${REXWEB_PORT:-$(jq -r '.port // 18802' "$cfg" 2>/dev/null || echo 18802)}"
 self="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)"
 
@@ -337,13 +338,23 @@ app_path() {
   done
 }
 
-ensure_app() {
+# Start RexWeb unless it's answering. Returns 2 if it isn't installed, 1 if it didn't start.
+start_app() {
   raw /health >/dev/null 2>&1 && return 0
   local app; app="$(app_path)"
-  [ -n "$app" ] || die "RexWeb.app isn't installed. Run ./install.sh in the rexweb repo."
+  [ -n "$app" ] || return 2
   open -g "$app"
   for _ in $(seq 1 50); do raw /health >/dev/null 2>&1 && return 0; sleep 0.1; done
-  die "RexWeb.app didn't start. Run \"rexweb doctor\"."
+  return 1
+}
+
+ensure_app() {
+  local s=0; start_app || s=$?
+  case "$s" in
+    0) ;;
+    2) die "RexWeb.app isn't installed. Run ./install.sh in the rexweb repo." ;;
+    *) die "RexWeb.app didn't start. Run \"rexweb doctor\"." ;;
+  esac
 }
 
 api() {
@@ -419,11 +430,13 @@ case "$cmd" in
     else check 0 rex "the rex command doesn't work. Install Rex: https://www.superlogical.com/rex/docs/installation"; fi
     app="$(app_path)"
     if [ -n "$app" ]; then check 1 app "$app"; else check 0 app "RexWeb.app isn't installed. Run ./install.sh in the rexweb repo"; fi
-    if [ -f "$HOME/.config/rex/rexweb/init.lua" ] && grep -Eqs "require[[:space:]]*\(?[\"']rexweb" "${REX_CONFIG:-$HOME/.config/rex/init.lua}"; then
-      check 1 lua "Shift-Cmd-B and the palette actions are set up"
-    else check 0 lua "the rexweb Lua module isn't set up. Run ./install.sh in the rexweb repo"; fi
+    if [ ! -f "$(dirname "$rex_config")/rexweb/init.lua" ] || ! grep -Eqs "^[^-]*require[[:space:]]*\(?[\"']rexweb[\"']" "$rex_config"; then
+      check 0 lua "the rexweb Lua module isn't set up in $rex_config. Run ./install.sh in the rexweb repo"
+    elif command -v rex >/dev/null 2>&1 && rex config check --help >/dev/null 2>&1 && ! rex config check "$rex_config" >/dev/null 2>&1; then
+      check 0 lua "$rex_config has errors, so Rex may not load rexweb. See: rex config check"
+    else check 1 lua "Shift-Cmd-B and the palette actions are set up"; fi
     if [ -f "$cfg" ] && ! jq -e 'type == "object"' "$cfg" >/dev/null 2>&1; then check 0 config "$cfg isn't a valid JSON object"; fi
-    if [ -n "$app" ] && { raw /health >/dev/null 2>&1 || { open -g "$app"; for _ in $(seq 1 50); do raw /health >/dev/null 2>&1 && break; sleep 0.1; done; raw /health >/dev/null 2>&1; }; }; then
+    if [ -n "$app" ] && start_app; then
       h="$(raw /health)"
       check 1 running "RexWeb $(jq -r .version <<<"$h") on 127.0.0.1:$port, $(jq -r .panels <<<"$h") panes"
       if [ "$(jq -r '.rex_version // empty' <<<"$h")" != "" ]; then check 1 app-rex "RexWeb runs $(jq -r .rex_bin <<<"$h")"

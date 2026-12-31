@@ -21,11 +21,27 @@ if [ -x "$cli" ]; then
 fi
 
 make -C "$here" uninstall APPDIR="$appdir" PREFIX="$(dirname "$bindir")" >/dev/null
-rm -rf "$config/rexweb"
-if [ -f "$config_file" ]; then
-  sed -i '' -E "/require[[:space:]]*\(?[\"']rexweb[\"']/d" "$config_file"
+
+# Take the require line out of init.lua, and put it back if that breaks the file
+# (a setup{...} call that spans several lines, for example).
+pattern="require[[:space:]]*\(?[\"']rexweb[\"']"
+removed=1
+if grep -Eqs "$pattern" "$config_file"; then
+  cp "$config_file" "$config_file.before-rexweb-uninstall"
+  sed -i '' -E "/$pattern/d" "$config_file"
+  if rex config check "$config_file" >/dev/null 2>&1 || ! rex config check --help >/dev/null 2>&1; then
+    rm -f "$config_file.before-rexweb-uninstall"
+    rm -rf "$config/rexweb"
+  else
+    mv "$config_file.before-rexweb-uninstall" "$config_file"
+    removed=0
+    echo "warning: removing the rexweb lines made $config_file invalid, so they're still there." >&2
+    echo "Delete the require(\"rexweb\") call yourself, then run: rex config reload" >&2
+  fi
+else
+  rm -rf "$config/rexweb"
 fi
-rex config reload >/dev/null 2>&1 || true
+[ "$removed" = 0 ] || rex config reload >/dev/null 2>&1 || true
 
 if [ "${1:-}" = "--purge" ]; then
   rm -rf "$HOME/.rexweb" "$HOME/Library/WebKit/dev.coey.rexweb" "$HOME/Library/Caches/dev.coey.rexweb" \

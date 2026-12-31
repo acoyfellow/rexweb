@@ -20,7 +20,8 @@ rex_bin="$(command -v rex)"
 rex version >/dev/null 2>&1 || fail "$rex_bin doesn't run. Check your Rex install."
 
 echo "building RexWeb.app"
-make -C "$here" install APPDIR="$appdir" PREFIX="$(dirname "$bindir")" >/dev/null
+make -C "$here" install APPDIR="$appdir" PREFIX="$(dirname "$bindir")" >/dev/null ||
+  fail "the build failed. The errors are above. If they mention the SDK, run: xcode-select --install"
 
 mkdir -p "$HOME/.rexweb"
 cfg="$HOME/.rexweb/config.json"
@@ -33,7 +34,8 @@ else
 fi
 
 mkdir -p "$config/rexweb"
-sed "s|@APPDIR@|$appdir|" "$here/lua/init.lua" > "$config/rexweb/init.lua"
+appdir_sed="$(printf '%s' "$appdir" | sed 's/[|&\\]/\\&/g')"
+sed "s|@APPDIR@|$appdir_sed|" "$here/lua/init.lua" > "$config/rexweb/init.lua"
 
 line='require("rexweb").setup{}'
 if ! grep -Eqs "require[[:space:]]*\(?[\"']rexweb[\"']" "$config_file"; then
@@ -55,7 +57,11 @@ case ":$PATH:" in
     "$bindir/rexweb" doctor || true
     echo
     echo "$bindir isn't on your PATH. Add it with:"
-    echo "  echo 'export PATH=\"$bindir:\$PATH\"' >> ~/.zprofile && export PATH=\"$bindir:\$PATH\""
+    case "${SHELL##*/}" in
+      fish) echo "  fish_add_path $bindir" ;;
+      bash) echo "  echo 'export PATH=\"$bindir:\$PATH\"' >> ~/.bash_profile && export PATH=\"$bindir:\$PATH\"" ;;
+      *) echo "  echo 'export PATH=\"$bindir:\$PATH\"' >> ~/.zprofile && export PATH=\"$bindir:\$PATH\"" ;;
+    esac
     echo "Until then, run $bindir/rexweb"
     ;;
 esac
