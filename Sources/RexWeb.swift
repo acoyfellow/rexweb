@@ -240,7 +240,6 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
   var visible = false
   var lastFrame = NSRect.zero
   var layoutKey = ""
-  var settleUntil = Date.distantPast
   var lastActive = Date()
   var focusedInRex = false
   var pendingFocus = false
@@ -807,10 +806,8 @@ final class Tracker {
       let key = "\(frac) \(place.floating) \(ins) \(rw.number)"
       if key != p.layoutKey {
         p.layoutKey = key
-        p.settleUntil = Date().addingTimeInterval(0.4)
         if p.window.isKeyWindow { p.pendingFocus = true }
       }
-      if Date() < p.settleUntil { hide(p); continue }
       let (body, radius) = Tracker.body(frac, floating: place.floating, in: rw.bounds, ins)
       if let l = p.window.contentView?.layer {
         if l.cornerRadius != CGFloat(radius) { l.cornerRadius = CGFloat(radius) }
